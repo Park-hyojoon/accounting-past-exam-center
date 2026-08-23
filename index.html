@@ -978,6 +978,20 @@
     var valid=range==="theory"?summary.fullTheory:range==="practical"?summary.fullPractical:range==="combined"?(summary.fullTheory&&summary.fullPractical):false;if(!valid)return summary;
     var at=new Date().toISOString();state.sessionEvents.push({eventId:uid(),type:"practice-score-completed",runId:activeSession.practiceSessionId||uid(),examNo:summary.examNo,range:range,at:at,studyDate:dateKeyFor(at),theoryPoints:summary.theoryPoints,practicalPoints:summary.practicalPoints,fullTheory:summary.fullTheory,fullPractical:summary.fullPractical,theoryAnswered:summary.theoryAnswered,practicalAnswered:summary.practicalAnswered});return summary;
   }
+  function backfillCompletedPracticeSessions(){
+    var groups=new Map(),changed=false;
+    (state.attempts||[]).forEach(function(a){if(!a||!a.practiceSessionId||a.examMode)return;var key=a.practiceSessionId;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(a);});
+    groups.forEach(function(attempts,sessionId){
+      if((state.sessionEvents||[]).some(function(event){return event&&event.type==="practice-score-completed"&&event.runId===sessionId;}))return;
+      attempts.sort(function(a,b){return String(a.at||"").localeCompare(String(b.at||""))||String(a.attemptId||"").localeCompare(String(b.attemptId||""));});
+      var first={},examNo=Number(attempts[0]&&attempts[0].examNo)||0;attempts.forEach(function(a){if(first[a.questionId]==null)first[a.questionId]=a.correct===true;});
+      var ids=Object.keys(first),counts=examSectionCounts(examNo),theoryIds=ids.filter(function(id){var q=questionById(id);return q&&q.kind!=="practical";}),practicalIds=ids.filter(function(id){var q=questionById(id);return q&&q.kind==="practical";}),fullTheory=counts.theory===15&&theoryIds.length===counts.theory,fullPractical=counts.practical===16&&practicalIds.length===counts.practical;
+      if(!fullTheory&&!fullPractical)return;
+      var theoryPoints=theoryIds.reduce(function(sum,id){return sum+(first[id]===true?2:0);},0),practicalPoints=practicalIds.reduce(function(sum,id){var q=questionById(id);return sum+(first[id]===true&&q?Number(q.points)||0:0);},0),last=attempts[attempts.length-1],range=fullTheory&&fullPractical?"combined":fullTheory?"theory":"practical";
+      state.sessionEvents.push({eventId:"practice-score-"+sessionId+"-"+range,type:"practice-score-completed",runId:sessionId,examNo:examNo,range:range,at:last.at||new Date().toISOString(),studyDate:dateKeyFor(last.at),theoryPoints:theoryPoints,practicalPoints:practicalPoints,fullTheory:fullTheory,fullPractical:fullPractical,theoryAnswered:theoryIds.length,practicalAnswered:practicalIds.length,recoveredFromAttempts:true});changed=true;
+    });
+    return changed;
+  }
   function latestScoreItem(items){return items.slice().sort(function(a,b){return String(a.at||"").localeCompare(String(b.at||""));}).pop()||null;}
   function examRunNo(run){var first=run&&Array.isArray(run.ids)&&run.ids.length?questionById(run.ids[0]):null;return Number(run&&run.examNo)||Number(first&&first.examNo)||0;}
   function dailyPracticeTotal(examNo,dateKey){
@@ -1039,13 +1053,21 @@
     return questionsForExam(selectedExamNo()).filter(function(q){if(isDeferred(q.id))return false;if(range==="theory")return q.kind!=="practical";if(range==="practical")return q.kind==="practical";return true;});
   }
   function practiceProgressKey(examNo,range){return String(examNo)+"|"+String(range);}
+  function practiceFirstResults(sessionId,ids,saved){
+    var result=Object.assign({},saved||{}),allowed=new Set(ids||[]);if(!sessionId)return result;
+    state.attempts.filter(function(a){return a.practiceSessionId===sessionId&&allowed.has(a.questionId)&&!a.examMode;}).sort(function(a,b){return String(a.at||"").localeCompare(String(b.at||""))||String(a.attemptId||"").localeCompare(String(b.attemptId||""));}).forEach(function(a){if(result[a.questionId]==null)result[a.questionId]=a.correct===true;});
+    return result;
+  }
+  function practiceResultPoints(results){
+    var score=0,scorePoints=0;Object.keys(results||{}).forEach(function(id){if(results[id]!==true)return;score++;var q=questionById(id);if(q&&q.kind==="practical")scorePoints+=Number(q.points)||0;});return{score:score,scorePoints:scorePoints};
+  }
   function practiceResumeCandidate(){
     if(document.getElementById("modeSelect").value!=="all")return null;
     var examNo=selectedExamNo(),range=document.getElementById("rangeSelect").value,key=practiceProgressKey(examNo,range),ids=questionsForRange(range).map(function(q){return q.id;}),saved=state.practiceProgress[key];
-    if(saved&&Array.isArray(saved.ids)){var usable=saved.ids.filter(function(id){return ids.indexOf(id)>=0&&!!questionById(id);}),index=Math.max(0,Math.min(Number(saved.index)||0,Math.max(0,usable.length-1)));if(usable.length&&index<usable.length)return{key:key,ids:usable,index:index,sessionId:saved.sessionId||("practice-"+uid()),inferred:false};}
+    if(saved&&Array.isArray(saved.ids)){var usable=saved.ids.filter(function(id){return ids.indexOf(id)>=0&&!!questionById(id);}),index=Math.max(0,Math.min(Number(saved.index)||0,Math.max(0,usable.length-1))),savedSessionId=saved.sessionId||("practice-"+uid());if(usable.length&&index<usable.length)return{key:key,ids:usable,index:index,sessionId:savedSessionId,firstResults:practiceFirstResults(savedSessionId,usable,saved.firstResults),inferred:false};}
     var recent=state.attempts.filter(function(a){return ids.indexOf(a.questionId)>=0&&!a.examMode&&Date.now()-new Date(a.at||0).getTime()<43200000;}).sort(function(a,b){return String(a.at||"").localeCompare(String(b.at||""));}),last=recent[recent.length-1];if(!last)return null;
     var lastIndex=ids.indexOf(last.questionId),nextIndex=lastIndex+1;if(lastIndex<0||nextIndex>=ids.length)return null;
-    return{key:key,ids:ids,index:nextIndex,sessionId:"practice-"+uid(),inferred:true};
+    var inferredSessionId=last.practiceSessionId||("practice-"+uid());return{key:key,ids:ids,index:nextIndex,sessionId:inferredSessionId,firstResults:practiceFirstResults(inferredSessionId,ids),inferred:true};
   }
   function updatePracticeResumeBanner(){
     var banner=document.getElementById("practiceResumeBanner"),candidate=practiceResumeCandidate();if(!banner)return;banner.hidden=!candidate;if(!candidate)return;
@@ -1054,17 +1076,18 @@
     document.getElementById("practiceResumeMeta").textContent=(candidate.inferred?"최근 풀이 기록 기준 · ":"")+"다음 문제: "+(q.kind==="practical"?q.number:q.number+"번")+" · "+(candidate.index+1)+" / "+candidate.ids.length;
   }
   function saveGeneralPracticeProgress(status){
-    if(!session||!session.progressKey)return;state.practiceProgress[session.progressKey]={sessionId:session.practiceSessionId,status:status||"running",examNo:questionById(session.ids[0])?questionById(session.ids[0]).examNo:selectedExamNo(),range:session.practiceRange||"theory",ids:session.ids.slice(),index:session.index,updatedAt:new Date().toISOString()};saveState();
+    if(!session||!session.progressKey)return;state.practiceProgress[session.progressKey]={sessionId:session.practiceSessionId,status:status||"running",examNo:questionById(session.ids[0])?questionById(session.ids[0]).examNo:selectedExamNo(),range:session.practiceRange||"theory",ids:session.ids.slice(),index:session.index,firstResults:Object.assign({},session.firstResults||{}),updatedAt:new Date().toISOString()};saveState();
   }
   function resumeGeneralPractice(){
     var candidate=practiceResumeCandidate();if(!candidate)return;var range=document.getElementById("rangeSelect").value;
-    state.practiceProgress[candidate.key]={sessionId:candidate.sessionId,status:"running",examNo:selectedExamNo(),range:range,ids:candidate.ids.slice(),index:candidate.index,updatedAt:new Date().toISOString()};saveState();
-    startSession(candidate.ids,{mode:"practice",index:candidate.index,progressKey:candidate.key,practiceSessionId:candidate.sessionId,practiceRange:range,trackProgress:true});
+    state.practiceProgress[candidate.key]={sessionId:candidate.sessionId,status:"running",examNo:selectedExamNo(),range:range,ids:candidate.ids.slice(),index:candidate.index,firstResults:Object.assign({},candidate.firstResults||{}),updatedAt:new Date().toISOString()};saveState();
+    startSession(candidate.ids,{mode:"practice",index:candidate.index,progressKey:candidate.key,practiceSessionId:candidate.sessionId,practiceRange:range,firstResults:candidate.firstResults,trackProgress:true});
   }
   function startSession(ids,options){
     if(!ids.length){showNotice("setupNotice","지금 풀 수 있는 문제가 없습니다. 보류한 문제는 예정일이 되면 다시 나타납니다.");return;}
     options=options||{};
-    session={ids:ids.slice(),index:Number(options.index)||0,score:0,scorePoints:0,firstResults:{},retrying:false,mode:options.mode||"practice",mockAnswers:options.mockAnswers||{},runId:options.runId||"",progressKey:options.progressKey||"",practiceSessionId:options.practiceSessionId||"",practiceRange:options.practiceRange||""};
+    var initialResults=practiceFirstResults(options.practiceSessionId||"",ids,options.firstResults),initialPoints=practiceResultPoints(initialResults);
+    session={ids:ids.slice(),index:Number(options.index)||0,score:initialPoints.score,scorePoints:initialPoints.scorePoints,firstResults:initialResults,retrying:false,mode:options.mode||"practice",mockAnswers:options.mockAnswers||{},runId:options.runId||"",progressKey:options.progressKey||"",practiceSessionId:options.practiceSessionId||"",practiceRange:options.practiceRange||""};
     if(options.trackProgress)saveGeneralPracticeProgress("running");
     document.getElementById("setupPanel").style.display="none";
     document.getElementById("sessionResult").classList.remove("show");
@@ -1900,7 +1923,7 @@
           lastTheoryRunId:state.lastTheoryRunId||incoming.lastTheoryRunId,
           importedPacks:Array.from(packMap.values())
         });
-        saveState();fillExamSelect();updateSetupSummary();updatePracticeResumeBanner();renderRecords();
+        backfillCompletedPracticeSessions();saveState();fillExamSelect();updateSetupSummary();updatePracticeResumeBanner();renderRecords();
         showNotice("backupNotice","복원이 끝났습니다. 기존 기록과 백업 기록을 안전하게 합쳤습니다.");
       }catch(e){showNotice("backupNotice","이 연습 센터에서 만든 올바른 백업 파일이 아닙니다.");}
     };
@@ -1935,9 +1958,9 @@
         if(!map.has(Number(pack.examNo))){pack.importedAt=new Date().toISOString();map.set(Number(pack.examNo),pack);changed=true;}
       }catch(e){console.warn("공개 내장 문제팩을 불러오지 못했습니다.",e);}
     }
-    if(!changed)return;
-    state.importedPacks=Array.from(map.values()).sort(function(a,b){return Number(a.examNo)-Number(b.examNo);});
-    saveState();fillExamSelect(105);updateSetupSummary();updatePracticeResumeBanner();renderRecords();
+    if(changed)state.importedPacks=Array.from(map.values()).sort(function(a,b){return Number(a.examNo)-Number(b.examNo);});
+    var recovered=backfillCompletedPracticeSessions();if(!changed&&!recovered)return;
+    saveState();fillExamSelect(changed?105:selectedExamNo());updateSetupSummary();updatePracticeResumeBanner();renderRecords();
   }
 
   document.querySelectorAll(".nav button").forEach(function(btn){btn.addEventListener("click",function(){if(btn.dataset.view==="practiceView")goToPracticeHome();else switchView(btn.dataset.view);});});
@@ -1968,7 +1991,7 @@
     var target=event.target;if(target&&(/^(TEXTAREA|INPUT|SELECT|BUTTON)$/.test(target.tagName))&&!(target.matches&&target.matches('input[type="radio"]')))return;
     var q=questionById(session.ids[session.index]);if(!q||q.kind==="practical")return;event.preventDefault();saveMockAnswer(true);
   });
-  fillExamSelect();updateSetupSummary();updateDashboard();renderRecords();updatePausedExamBanner();updatePracticeResumeBanner();ensureTimerTick();resumeActiveExam();loadBuiltInPastExamPacks();
+  fillExamSelect();if(backfillCompletedPracticeSessions())saveState();updateSetupSummary();updateDashboard();renderRecords();updatePausedExamBanner();updatePracticeResumeBanner();ensureTimerTick();resumeActiveExam();loadBuiltInPastExamPacks();
 })();
 </script>
 </body>
