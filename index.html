@@ -212,7 +212,7 @@
   <section class="view" id="recordsView">
     <div class="panel">
       <div class="section-head">
-        <div><h2>오답·학습 처방</h2><p class="desc">오답은 지우지 않고, 다시 맞힌 뒤에도 학습 이력으로 남깁니다.</p></div>
+        <div><h2>오답·학습 처방</h2><p class="desc">풀어 본 모든 문제를 보여 줍니다. 복습이 필요한 문제와 정답·확실함 기록을 함께 확인할 수 있습니다.</p></div>
         <span class="pill" id="recordCount">0문제</span>
       </div>
       <div class="records" id="recordsList"></div>
@@ -1012,14 +1012,12 @@
     var list = attemptsFor(id);
     return list.length ? list[list.length-1] : null;
   }
-  function attemptNeedsReview(a){return!!a&&!a.reviewConfirmed&&(!a.correct||a.confidence==="unsure"||a.confidence==="guess"||!!String(a.awarenessMemo||"").trim());}
-  function practicalAttemptNeedsAiReview(a){return!!a&&(!a.correct||a.confidence==="unsure"||a.confidence==="guess"||!!String(a.trainingMemo||"").trim());}
+  function attemptNeedsReview(a){return!!a&&!a.reviewConfirmed&&(!a.correct||a.confidence==="unsure"||a.confidence==="guess"||!!String(a.awarenessMemo||"").trim()||!!String(a.userReason||"").trim());}
+  function practicalAttemptNeedsAiReview(a){return!!a&&(!a.correct||a.confidence==="unsure"||a.confidence==="guess"||!!String(a.trainingMemo||"").trim()||!!String(a.userReason||"").trim());}
   function reviewIds(){
-    return availableQuestions().filter(function(q){var a=latestFor(q.id);return a && !isDeferred(q.id) && (q.kind==="practical"?!a.correct:attemptNeedsReview(a));}).map(function(q){return q.id;});
+    return availableQuestions().filter(function(q){var a=latestFor(q.id);return a && !isDeferred(q.id) && (q.kind==="practical"?practicalAttemptNeedsAiReview(a):attemptNeedsReview(a));}).map(function(q){return q.id;});
   }
-  function everWrongQuestions(){
-    return availableQuestions().filter(function(q){return attemptsFor(q.id).some(function(a){return q.kind==="practical"?!a.correct:(!a.correct||a.confidence==="unsure"||a.confidence==="guess"||!!String(a.awarenessMemo||"").trim());});});
-  }
+  function attemptedQuestions(){return availableQuestions().filter(function(q){return attemptsFor(q.id).length>0;});}
   function availableQuestions(){return questionBank().filter(function(q){return state.excludedIds.indexOf(q.id)<0;});}
   function isDeferred(id){var record=state.memorized[id];return!!record&&typeof record.deferredUntil==="string"&&record.deferredUntil>koreaDateKey();}
   function isImportantQuestion(id){return!!(state.importantQuestions[id]&&state.importantQuestions[id].marked);}
@@ -1045,7 +1043,7 @@
     document.getElementById("statAttempts").textContent=total;
     document.getElementById("statRate").textContent=total ? Math.round(correct/total*100)+"%" : "—";
     document.getElementById("statWrong").textContent=reviewIds().length;
-    document.getElementById("recordCount").textContent=everWrongQuestions().length+"문제";
+    document.getElementById("recordCount").textContent=attemptedQuestions().length+"문제";
     renderTodayTotalScore();
   }
 
@@ -1647,7 +1645,7 @@
   }
   function nextRecordReviewId(currentId){
     if(!recordRetryContext)return"";var list=recordQuestions(recordRetryContext.examNo,recordRetryContext.kind),index=list.findIndex(function(q){return q.id===currentId;}),ordered=(index>=0?list.slice(index+1).concat(list.slice(0,index)):list).filter(function(q){return q.id!==currentId;});
-    var next=ordered.find(function(q){var latest=latestFor(q.id);return latest&&!isDeferred(q.id)&&(q.kind==="practical"?!latest.correct:attemptNeedsReview(latest));});return next?next.id:"";
+    var next=ordered.find(function(q){var latest=latestFor(q.id);return latest&&!isDeferred(q.id)&&(q.kind==="practical"?practicalAttemptNeedsAiReview(latest):attemptNeedsReview(latest));});return next?next.id:"";
   }
   function continueRecordReview(){
     if(!recordRetryContext)return nextQuestion();var currentId=session&&session.ids[session.index]||recordRetryContext.questionId,nextId=nextRecordReviewId(currentId),context=Object.assign({},recordRetryContext);
@@ -1720,17 +1718,20 @@
   }
 
   function recordQuestions(examNo,kind){
-    return everWrongQuestions().filter(function(q){return Number(q.examNo)===Number(examNo)&&(kind==="practical"?q.kind==="practical":q.kind!=="practical");}).sort(function(a,b){
+    return attemptedQuestions().filter(function(q){return Number(q.examNo)===Number(examNo)&&(kind==="practical"?q.kind==="practical":q.kind!=="practical");}).sort(function(a,b){
       if(kind==="practical")return (Number(a.originalProblem)||0)-(Number(b.originalProblem)||0)||(Number(a.subNumber)||0)-(Number(b.subNumber)||0);
       return Number(a.number)-Number(b.number);
     });
   }
   function recordStatus(q,last,interactive){
+    var hadWrong=attemptsFor(q.id).some(function(a){return!a.correct;});
     if(q.kind!=="practical"&&last.reviewConfirmed)return '<span class="pill" style="color:#17653a;background:#eaf8ef">확실함</span>';
     if(interactive&&q.kind!=="practical"&&attemptNeedsReview(last))return '<button class="record-status-confirm" data-id="'+esc(q.id)+'" type="button" title="확실함으로 표시">'+(!last.correct?'복습 필요':'정답 · 확인 필요')+'</button>';
     if(!last.correct)return '<span class="pill" style="color:#843f34;background:#fbeae6">복습 필요</span>';
     if(q.kind!=="practical"&&attemptNeedsReview(last))return '<span class="pill" style="color:#7b4a0c;background:#fff2d5">정답 · 확인 필요</span>';
-    return '<span class="pill">다시 맞힘</span>';
+    if(q.kind==="practical"&&practicalAttemptNeedsAiReview(last))return '<span class="pill" style="color:#7b4a0c;background:#fff2d5">정답 · 확인 필요</span>';
+    if(hadWrong)return '<span class="pill">다시 맞힘</span>';
+    return '<span class="pill" style="color:#17653a;background:#eaf8ef">정답 · 확실함</span>';
   }
   function confirmTheoryReview(id,examNo,kind,detail){
     var q=questionById(id),last=latestFor(id);
@@ -1753,19 +1754,19 @@
     }).join("")+'</div></div>';
   }
   function renderRecords(){
-    var wrap=document.getElementById("recordsList"),questions=everWrongQuestions();
+    var wrap=document.getElementById("recordsList"),questions=attemptedQuestions();
     document.getElementById("recordCount").textContent=questions.length+"문제";
-    if(!questions.length){wrap.innerHTML='<div class="empty">아직 복습할 기록이 없습니다.<br>기출문제를 풀면 회차별 폴더가 여기에 생깁니다.</div>';return;}
+    if(!questions.length){wrap.innerHTML='<div class="empty">아직 풀이 기록이 없습니다.<br>기출문제를 풀면 회차별 폴더가 여기에 생깁니다.</div>';return;}
     var exams=Array.from(new Set(questions.map(function(q){return Number(q.examNo)||103;}))).sort(function(a,b){return b-a;});
     wrap.innerHTML=exams.map(function(examNo){
-      var theory=recordQuestions(examNo,"theory"),practical=recordQuestions(examNo,"practical");
-      return '<section class="record-folder" data-exam="'+examNo+'"><div class="record-folder-head"><span class="record-folder-icon" aria-hidden="true">📁</span><div><h3>'+examNo+'회 기출 복습</h3><p>이론 '+theory.length+'문제 · 실무 '+practical.length+'문제</p></div></div><div class="record-folder-actions"><button class="btn primary open-record-section" data-exam="'+examNo+'" data-kind="theory"'+(theory.length?'':' disabled')+'>'+examNo+'회 이론 복습 · '+theory.length+'문제</button><button class="btn ghost open-record-section" data-exam="'+examNo+'" data-kind="practical"'+(practical.length?'':' disabled')+'>'+examNo+'회 실무 복습 · '+practical.length+'문제</button></div></section>';
+      var theory=recordQuestions(examNo,"theory"),practical=recordQuestions(examNo,"practical"),theoryReview=theory.filter(function(q){var a=latestFor(q.id);return a&&attemptNeedsReview(a);}).length,practicalReview=practical.filter(function(q){var a=latestFor(q.id);return a&&practicalAttemptNeedsAiReview(a);}).length;
+      return '<section class="record-folder" data-exam="'+examNo+'"><div class="record-folder-head"><span class="record-folder-icon" aria-hidden="true">📁</span><div><h3>'+examNo+'회 기출 풀이 기록</h3><p>이론 '+theory.length+'문제 · 복습 '+theoryReview+' / 실무 '+practical.length+'문제 · 복습 '+practicalReview+'</p></div></div><div class="record-folder-actions"><button class="btn primary open-record-section" data-exam="'+examNo+'" data-kind="theory"'+(theory.length?'':' disabled')+'>'+examNo+'회 이론 기록 · '+theory.length+'문제</button><button class="btn ghost open-record-section" data-exam="'+examNo+'" data-kind="practical"'+(practical.length?'':' disabled')+'>'+examNo+'회 실무 기록 · '+practical.length+'문제</button></div></section>';
     }).join("");
     wrap.querySelectorAll(".open-record-section").forEach(function(btn){btn.addEventListener("click",function(){renderRecordList(Number(btn.dataset.exam),btn.dataset.kind);});});
   }
   function renderRecordList(examNo,kind){
     var wrap=document.getElementById("recordsList"),questions=recordQuestions(examNo,kind),label=kind==="practical"?"실무":"이론";
-    wrap.innerHTML='<div class="record-route"><button class="btn soft" id="recordFolderBack" type="button">← 회차 폴더</button><h3>'+examNo+'회 '+label+' 복습 · '+questions.length+'문제</h3></div><div class="record-list">'+questions.map(function(q){
+    wrap.innerHTML='<div class="record-route"><button class="btn soft" id="recordFolderBack" type="button">← 회차 폴더</button><h3>'+examNo+'회 '+label+' 풀이 기록 · '+questions.length+'문제</h3></div><div class="record-list">'+questions.map(function(q){
       var list=attemptsFor(q.id),wrong=list.filter(function(a){return!a.correct;}),counts=recordHistoryCounts(list),last=list[list.length-1],lastWrong=wrong[wrong.length-1],title=kind==="practical"?examNo+'회 실무 '+q.number+' · '+q.type:examNo+'회 이론 '+q.number+'번 · '+q.type;
       return '<article class="record-row open-record-detail" data-id="'+esc(q.id)+'" role="button" tabindex="0"><span class="record-row-top"><strong>'+esc(title)+'</strong>'+recordStatus(q,last)+'</span><span class="record-meta"><span class="tag">총 '+counts.total+'회</span><span class="tag">정답 '+counts.correct+' · 오답 '+counts.wrong+'</span>'+(counts.guess?'<span class="tag">찍음 '+counts.guess+'</span>':'')+(counts.unsure?'<span class="tag">헷갈림 '+counts.unsure+'</span>':'')+'<span class="tag">'+esc(confidenceLabel(last.confidence))+'</span>'+(kind!=="practical"&&!last.reviewConfirmed?'<button class="record-sure-btn" data-id="'+esc(q.id)+'" type="button">확실함</button>':'')+'</span><p>'+esc(recordPreview(q,last,lastWrong))+'</p></article>';
     }).join("")+'</div>';
